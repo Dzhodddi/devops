@@ -1,32 +1,52 @@
 import os
 import re
 
-def codebase_grep(search_directory, pattern, file_extension=None, case_sensitive=False):
-    results = []
-    exclude_dirs = {'.git', 'node_modules', 'venv', '.venv', '__pycache__'}
-    flags = 0 if case_sensitive else re.IGNORECASE
-    compiled_pattern = re.compile(pattern, flags)
+EXCLUDE_DIRS = {'.git', 'node_modules', 'venv', '.venv', '__pycache__'}
+
+
+def codebase_grep(
+    search_directory: str,
+    pattern: str,
+    file_extension: str | None = None,
+    case_sensitive: bool = False,
+    max_results: int = 100,
+) -> dict:
+    """Search the text files under a directory for a regular expression.
+
+    Case is ignored unless case_sensitive is set. file_extension works with or
+    without the leading dot. Binary and unreadable files are skipped.
+
+    Returns {'matches': [{'file', 'line', 'content'}], 'truncated': bool}.
+    truncated is True if there are more matches than max_results.
+    """
+    matches = []
+    compiled_pattern = re.compile(pattern, 0 if case_sensitive else re.IGNORECASE)
+    suffix = '.' + file_extension.lstrip('.') if file_extension else ''
 
     for root, dirs, files in os.walk(search_directory):
-        # Remove excluded directories
-        dirs[:] = [d for d in dirs if os.path.join(root, d) not in exclude_dirs]
+        dirs[:] = sorted(d for d in dirs if d not in EXCLUDE_DIRS)
 
-        for file in files:
+        for file in sorted(files):
             file_path = os.path.join(root, file)
-            if file_extension and not file.endswith(file_extension):
+            # Opening a pipe or device could block forever.
+            if not file.endswith(suffix) or not os.path.isfile(file_path):
                 continue
 
             try:
-                with open(file_path, 'r', encoding='utf-8') as f:
-                    for line_num, line in enumerate(f):
-                        if compiled_pattern.search(line):
-                            results.append({
-                                'file': file_path,
-                                'line': line_num + 1,
-                                'content': line.strip()
-                            })
-                            if len(results) >= 100:
-                                return results
-            except UnicodeDecodeError:
+                with open(file_path, 'rb') as f:
+                    if b'\0' in f.read(8192):
+                        continue
+                with open(file_path, encoding='utf-8', errors='replace') as f:
+                    for line_num, line in enumerate(f, 1):
+                        if not compiled_pattern.search(line):
+                            continue
+                        if len(matches) >= max_results:
+                            return {'matches': matches, 'truncated': True}
+                        matches.append({
+                            'file': file_path,
+                            'line': line_num,
+                            'content': line.strip(),
+                        })
+            except OSError:
                 continue
-    return results
+    return {'matches': matches, 'truncated': False}
